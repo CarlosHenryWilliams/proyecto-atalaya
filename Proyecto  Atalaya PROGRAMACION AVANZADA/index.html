@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atalaya, monitoreo de estado de sitios</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="wrap">
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-7 4 14 3-7h5"/></svg>
+      </span>
+      <div><b>Atalaya</b><small>Monitoreo de estado de sitios</small></div>
+    </div>
+  </header>
+
+  <section id="hero" class="hero">
+    <h1 id="titular">Cargando</h1>
+    <p id="meta" class="mut"></p>
+    <div id="tira" class="tira" aria-hidden="true"></div>
+  </section>
+
+  <div class="stats">
+    <div class="stat ok"><b id="n-ok">–</b><span>Arriba</span></div>
+    <div class="stat bad"><b id="n-bad">–</b><span>Caídos</span></div>
+    <div class="stat wait"><b id="n-wait">–</b><span>Verificando</span></div>
+    <div class="stat"><b id="n-ms">–</b><span>Último ciclo</span></div>
+  </div>
+
+  <form id="form">
+    <input id="nombre" placeholder="Nombre, por ejemplo Sitio institucional" required>
+    <input id="url" placeholder="Dirección, por ejemplo https://misitio.com.ar" required>
+    <button>Agregar sitio</button>
+    <button type="button" id="demo" class="sec">Cargar 50 de prueba</button>
+  </form>
+  <p id="error" class="err" role="alert"></p>
+
+  <div class="panel"><div class="scroll"><table>
+    <thead><tr><th>Estado</th><th>Sitio</th><th>Dirección</th><th class="num">Respuesta</th><th>Detalle</th><th></th></tr></thead>
+    <tbody id="filas"></tbody>
+  </table></div></div>
+
+  <h2>Últimos avisos</h2>
+  <ul id="eventos" class="ev"></ul>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  if (!r.ok) {
+    const d = await r.json().catch(() => ({}));
+    throw new Error(typeof d.detail === "string" ? d.detail : "No se pudo completar la acción");
+  }
+  return r.json();
+}
+
+function render(d, ev) {
+  const s = d.sitios.sort((a, b) => a.id - b.id);
+  const ok = s.filter(x => x.arriba === true).length;
+  const bad = s.filter(x => x.arriba === false).length;
+  const wait = s.length - ok - bad;
+  const t = $("#titular");
+  let estado = "";
+  if (!s.length) t.textContent = "Todavía no hay sitios";
+  else if (bad) { t.textContent = `${bad} ${bad == 1 ? "sitio caído" : "sitios caídos"}`; estado = "bad"; }
+  else if (wait === s.length) t.textContent = "Verificando";
+  else { t.textContent = "Todos los sitios funcionan"; estado = "ok"; }
+  $("#hero").dataset.estado = estado;
+
+  $("#meta").textContent = d.ciclo_ms == null
+    ? "Esperando el primer chequeo."
+    : `Último ciclo: ${s.length} sitios en ${d.ciclo_ms} ms, cada ${d.intervalo} s.`;
+  $("#n-ok").textContent = ok;
+  $("#n-bad").textContent = bad;
+  $("#n-wait").textContent = wait;
+  $("#n-ms").textContent = d.ciclo_ms == null ? "–" : d.ciclo_ms + " ms";
+
+  $("#tira").innerHTML = s.map(x =>
+    `<i class="${x.arriba === true ? "ok" : x.arriba === false ? "bad" : ""}" title="${esc(x.nombre)}"></i>`).join("");
+
+  $("#filas").innerHTML = s.length ? s.map(x => {
+    const [c, txt] = x.arriba === true ? ["ok", "Arriba"] : x.arriba === false ? ["bad", "Caído"] : ["", "Verificando"];
+    return `<tr><td><span class="pill ${c}"><i></i>${txt}</span></td><td>${esc(x.nombre)}</td><td class="url">${esc(x.url)}</td>
+      <td class="num">${x.ms != null ? x.ms + " ms" : "–"}</td><td class="mut">${esc(x.detalle)}</td>
+      <td><button class="x" data-id="${x.id}" aria-label="Quitar ${esc(x.nombre)}">×</button></td></tr>`;
+  }).join("") : `<tr><td colspan="6" class="vacio">Agregá un sitio o cargá los de prueba para empezar.</td></tr>`;
+
+  $("#eventos").innerHTML = ev.length ? ev.map(e =>
+    `<li class="${e.tipo == "caida" ? "caida" : "recup"}"><time>${new Date(e.ts * 1000).toLocaleTimeString("es-AR")}</time>
+     <span class="${e.tipo == "caida" ? "bad" : "ok"}">${e.tipo == "caida" ? "Se cayó" : "Se recuperó"}</span>
+     <b>${esc(e.sitio)}</b> <span class="mut">${esc(e.detalle)}</span></li>`).join("")
+    : `<li class="vacioev">Sin avisos todavía.</li>`;
+}
+
+function enVivo(on) {
+  $("#live").classList.toggle("off", !on);}
+
+let sinConexion = false;
+async function refrescar() {
+  try {
+    const [d, ev] = await Promise.all([api("/api/estado"), api("/api/eventos")]);
+    render(d, ev);
+    enVivo(true);
+    if (sinConexion) { $("#error").textContent = ""; sinConexion = false; }
+  } catch (e) {
+    enVivo(false);
+    sinConexion = true;
+    $("#error").textContent = "No hay conexión con el servidor. Revisá que uvicorn esté corriendo.";
+  }
+}
+
+async function accion(fn) {
+  $("#error").textContent = "";
+  try { await fn(); await refrescar(); } catch (e) { $("#error").textContent = e.message; }
+}
+
+$("#form").addEventListener("submit", ev => {
+  ev.preventDefault();
+  let url = $("#url").value.trim();
+  if (!/^https?:\/\//.test(url)) url = "https://" + url;
+  accion(async () => {
+    await api("/api/sitios", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nombre: $("#nombre").value, url }) });
+    $("#form").reset();
+  });
+});
+$("#demo").addEventListener("click", () => accion(() => api("/api/demo/50", { method: "POST" })));
+$("#filas").addEventListener("click", ev => {
+  const b = ev.target.closest(".x");
+  if (b) accion(() => api("/api/sitios/" + b.dataset.id, { method: "DELETE" }));
+});
+
+refrescar();
+setInterval(refrescar, 2000);
+</script>
+</body>
+</html>
